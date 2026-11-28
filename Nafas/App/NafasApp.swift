@@ -16,7 +16,7 @@ struct NafasApp: App {
         }
     }
 
-class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+class AppDelegate: NSObject, UIApplicationDelegate {
     
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey : Any]? = nil) -> Bool {
 
@@ -25,30 +25,38 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
             try? Auth.auth().signOut()
             UserDefaults.standard.set(true, forKey: "hasRunBefore")
         }
-        UNUserNotificationCenter.current().delegate = self
+        NafasNotificationManager.shared.configure()
         application.registerForRemoteNotifications()
         return true
     }
     
     func application(_ application: UIApplication,
-                     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        Auth.auth().setAPNSToken(deviceToken, type: .sandbox)
-    }
-
-    func application(_ application: UIApplication,
-                     didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        print("Failed to register for remote notifications: \(error)")
-    }
-
-    func application(_ application: UIApplication,
-                     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
-                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
-        if Auth.auth().canHandleNotification(userInfo) {
-            completionHandler(.noData)
-            return
+                         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+            let tokenString = deviceToken.map { String(format: "%02.2hhx", $0) }.joined()
+            print("✅ [APNs] Device Token received: \(tokenString)")
+            #if DEBUG
+            Auth.auth().setAPNSToken(deviceToken, type: .sandbox)
+            #else
+            Auth.auth().setAPNSToken(deviceToken, type: .prod)
+            #endif
         }
-        completionHandler(.newData)
-    }
+
+        func application(_ application: UIApplication,
+                         didFailToRegisterForRemoteNotificationsWithError error: Error) {
+            print("❌ [APNs] Failed to register for remote notifications: \(error)")
+        }
+
+        func application(_ application: UIApplication,
+                         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+            print("📩 [APNs] Silent push received: \(userInfo)")
+            if Auth.auth().canHandleNotification(userInfo) {
+                print("✅ [FirebaseAuth] Silent push verified!")
+                completionHandler(.noData)
+                return
+            }
+            completionHandler(.newData)
+        }
 
     func application(_ app: UIApplication, open url: URL,
                      options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {

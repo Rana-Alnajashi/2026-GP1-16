@@ -3,19 +3,21 @@ import CocoaMQTT
 import Combine
 import Security
 
-// 1. Define the struct to match your AWS Lambda JSON payload exactly
+// 1. Define the struct to match your AWS Lambda JSON payload
 struct NafasAlertPayload: Codable {
     let userId: String
+    let deviceId: String?
+    let sessionToken: String?
     let status: String
-    let prediction: Int      // Changed to Int
+    let prediction: Int
     let metrics: Metrics
-    
+
     struct Metrics: Codable {
-        let heartRate: Double // Changed to Double
-        let spo2: Double      // Changed to Double
-        let activityValue: Double // Changed to Double
-        let latestPefr: Double    // Changed to Double
-        
+        let heartRate: Double
+        let spo2: Double
+        let activityValue: Double
+        let latestPefr: Double
+
         enum CodingKeys: String, CodingKey {
             case heartRate = "heart_rate"
             case spo2
@@ -23,9 +25,11 @@ struct NafasAlertPayload: Codable {
             case latestPefr = "latest_pefr"
         }
     }
-    
+
     enum CodingKeys: String, CodingKey {
         case userId = "user_id"
+        case deviceId = "device_id"
+        case sessionToken = "session_token"
         case status
         case prediction
         case metrics
@@ -34,34 +38,44 @@ struct NafasAlertPayload: Codable {
 
 class NafasMQTTManager: ObservableObject {
     static let shared = NafasMQTTManager()
-    
+
     private var mqttClient: CocoaMQTT?
     private var currentChildID: String?
-    
-    // 2. Add a Published property so the SwiftUI View updates instantly
+    private var activeVitalsTopic: String?
+    private var activeAlertsTopic: String?
+
     @Published var latestMLAlert: NafasAlertPayload?
-    
+
     func connect(for childID: String, deviceID: String) {
+        if mqttClient != nil {
+            disconnect()
+        }
+
+        let cleanDeviceID = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanDeviceID.isEmpty else { return }
+
         self.currentChildID = childID
+        let vitalsTopic = "nafas/\(cleanDeviceID)/vitals"
+        let alertsTopic = "nafas/\(cleanDeviceID)/alerts"
+        self.activeVitalsTopic = vitalsTopic
+        self.activeAlertsTopic = alertsTopic
+
         let clientID = "NafasBand-iOS-\(UUID().uuidString.prefix(4))"
-        
+
         mqttClient = CocoaMQTT(clientID: clientID, host: "a3pvlg4bqgjvl6-ats.iot.us-east-1.amazonaws.com", port: 8883)
         mqttClient?.enableSSL = true
-        
+
         // ---------------------------------------------------------
         // AWS SECURITY: LOAD THE .P12 CERTIFICATE
         // ---------------------------------------------------------
         if let path = Bundle.main.path(forResource: "cer_nafas", ofType: "p12") {
             if let certData = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-                
-                // ⚠️ PUT YOUR FRIEND's PASSWORD HERE ⚠️
                 let options: [String: Any] = [kSecImportExportPassphrase as String: "123"]
                 var rawItems: CFArray?
                 let status = SecPKCS12Import(certData as CFData, options as CFDictionary, &rawItems)
-                
+
                 if status == errSecSuccess, let items = rawItems as? [[String: Any]], let firstItem = items.first {
                     if let identityObj = firstItem[kSecImportItemIdentity as String] {
-                        // We use 'as!' instead of 'as?' to satisfy Xcode's strict rules
                         let identity = identityObj as! SecIdentity
                         mqttClient?.sslSettings = [
                             kCFStreamSSLCertificates as String: [identity] as NSArray
@@ -80,81 +94,171 @@ class NafasMQTTManager: ObservableObject {
         mqttClient?.didConnectAck = { mqtt, ack in
             if ack == .accept {
                 print("[MQTT] ✅ Connected to AWS IoT Core!")
-                mqtt.subscribe("nafas/wristband_1/vitals", qos: .qos1)
-                // 3. Subscribe to the new AWS Lambda Alert Topic
-                mqtt.subscribe("nafas/alerts", qos: .qos1)
+                mqtt.subscribe(vitalsTopic, qos: .qos1)
+                mqtt.subscribe(alertsTopic, qos: .qos1)
+                print("[MQTT] Subscribed to '\(vitalsTopic)' and '\(alertsTopic)'")
             } else {
                 print("[MQTT] ❌ Connection Refused by AWS. Ack: \(ack)")
             }
         }
-        
-        mqttClient?.didReceiveMessage = { [weak self] mqtt, message, id in
-            // 4. Route the incoming message based on the topic
-            if message.topic == "nafas/alerts" {
+
+        mqttClient?.didReceiveMessage = { [weak self] _, message, _ in
+            if message.topic == alertsTopic {
                 print("[MQTT] 🚨 ML ALERT RECEIVED: \(message.string ?? "")")
                 self?.handleIncomingAlert(message.string)
-            } else {
+            } else if message.topic == vitalsTopic {
                 print("[MQTT] 📥 RECEIVED DATA: \(message.string ?? "")")
-                self?.handleIncomingData(message.string, for: childID, deviceID: deviceID)
+                self?.handleIncomingData(message.string, for: childID, deviceID: cleanDeviceID)
             }
         }
-        
+
         mqttClient?.connect()
     }
-    
+
     func disconnect() {
         mqttClient?.disconnect()
         mqttClient = nil
+        currentChildID = nil
+        activeVitalsTopic = nil
+        activeAlertsTopic = nil
+        DispatchQueue.main.async {
+            self.latestMLAlert = nil
+        }
         print("[MQTT] Disconnected")
     }
-    
-    // MARK: - Publishing to AWS Broker simulation ###
+
+    // MARK: - Publishing to AWS Broker
     func publish(topic: String, message: String) {
-        // 1. Ensure the client is actually connected before trying to send
         guard let client = mqttClient, client.connState == .connected else {
             print("[MQTT] ❌ Cannot publish. Client is not connected to AWS.")
             return
         }
-        
-        // 2. Publish the message to the specific topic
+
         client.publish(topic, withString: message, qos: .qos1)
-        
-        // 3. Print success so you can see it working in Xcode!
         print("[MQTT] 🚀 Published to topic '\(topic)': \(message)")
     }
-    // simulation ###
-    
-    // 5. Decode the XGBoost JSON and publish it to the UI
-    private func handleIncomingAlert(_ payload: String?) {
-        guard let payload = payload, let data = payload.data(using: .utf8) else { return }
-        do {
-            let decodedAlert = try JSONDecoder().decode(NafasAlertPayload.self, from: data)
-            DispatchQueue.main.async {
-                self.latestMLAlert = decodedAlert
+
+    // Decode the ML JSON, update the UI card, and trigger the system notification
+        private func handleIncomingAlert(_ payload: String?) {
+            guard let activeChildID = currentChildID,
+                  let child = NafasStore.shared.children.first(where: { $0.id.uuidString == activeChildID }),
+                  child.isConnected else { return }
+
+            guard let payload = payload, let data = payload.data(using: .utf8) else { return }
+            if payload.contains("\"command\":\"unbind\"") || payload.contains("\"command\": \"unbind\"") {
+                return
             }
-        } catch {
-            print("[MQTT] ❌ Failed to decode ML Alert: \(error)")
+            do {
+                let decodedAlert = try JSONDecoder().decode(NafasAlertPayload.self, from: data)
+                let targetChildID = (decodedAlert.userId == "default_user") ? activeChildID : decodedAlert.userId
+                Task { @MainActor in
+                    self.latestMLAlert = decodedAlert
+                    NafasNotificationManager.shared.handleMLAlert(
+                        status: decodedAlert.status,
+                        userId: targetChildID
+                    )
+                }
+            } catch {
+                print("[MQTT] ❌ Failed to decode ML Alert: \(error)")
+            }
         }
-    }
     
-    // NafasMQTTManager.swift: Handling incoming telemetry and updating the store
+    var isSendingUnbind = false
+
+        // MARK: - Send Unbind Command & Disconnect
+        func sendUnbindAndDisconnect(deviceID: String, sessionToken: String) async {
+            isSendingUnbind = true
+            defer { isSendingUnbind = false }
+
+            let cleanDeviceID = deviceID.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanDeviceID.isEmpty else {
+                disconnect()
+                return
+            }
+
+            let alertsTopic = "nafas/\(cleanDeviceID)/alerts"
+            let unbindPayload = "{\"command\":\"unbind\",\"session_token\":\"\(sessionToken)\"}"
+
+            // If not currently connected, reconnect briefly to deliver the unbind command
+            if mqttClient == nil || mqttClient?.connState != .connected {
+                await MainActor.run {
+                    self.connect(for: self.currentChildID ?? "", deviceID: cleanDeviceID)
+                }
+                for _ in 0..<30 {
+                    if mqttClient?.connState == .connected { break }
+                    try? await Task.sleep(nanoseconds: 100_000_000) // wait up to 3s for TLS handshake
+                }
+            }
+
+            if let client = mqttClient, client.connState == .connected {
+                client.publish(alertsTopic, withString: unbindPayload, qos: .qos1)
+                print("[MQTT] 🚀 Published UNBIND to '\(alertsTopic)': \(unbindPayload)")
+                // Give TLS socket 600ms to flush the packet to AWS IoT Core before closing
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            } else {
+                print("[MQTT] ⚠️ Could not connect to publish UNBIND command")
+            }
+
+            disconnect()
+        }
+    
+    // MARK: - Send Unbind Command & Disconnect
+        func sendUnbindAndDisconnect(deviceID: String, sessionToken: String) {
+            let cleanDeviceID = deviceID.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanDeviceID.isEmpty else {
+                disconnect()
+                return
+            }
+
+            let alertsTopic = "nafas/\(cleanDeviceID)/alerts"
+            let unbindPayload = "{\"command\":\"unbind\",\"session_token\":\"\(sessionToken)\"}"
+
+            if let client = mqttClient, client.connState == .connected {
+                client.publish(alertsTopic, withString: unbindPayload, qos: .qos1)
+                print("[MQTT] 🚀 Published UNBIND to '\(alertsTopic)': \(unbindPayload)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.disconnect()
+                }
+            } else {
+                connect(for: currentChildID ?? "", deviceID: cleanDeviceID)
+                let previousAck = mqttClient?.didConnectAck
+                mqttClient?.didConnectAck = { [weak self] mqtt, ack in
+                    previousAck?(mqtt, ack)
+                    if ack == .accept {
+                        mqtt.publish(alertsTopic, withString: unbindPayload, qos: .qos1)
+                        print("[MQTT] 🚀 Published UNBIND after reconnect to '\(alertsTopic)'")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            self?.disconnect()
+                        }
+                    }
+                }
+            }
+        }
+
+    // Handling incoming telemetry only if child is still bound to this deviceID
     private func handleIncomingData(_ payload: String?, for childID: String, deviceID: String) {
         guard let payload = payload, let data = payload.data(using: .utf8) else { return }
-        
+
         do {
             if let json = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] {
                 DispatchQueue.main.async {
-                    // ... JSON parsing ...
+                    guard let child = NafasStore.shared.children.first(where: { $0.id.uuidString == childID }),
+                          child.isConnected,
+                          child.deviceID?.uppercased() == deviceID.uppercased() else {
+                        print("[MQTT] 🛑 Ignored telemetry for unbound child \(childID)")
+                        return
+                    }
+
                     let bpm = json["bpm"] as? Int ?? 0
                     let spo2 = json["spo2"] as? Int ?? 0
                     let iaq = json["iaq"] as? Double ?? 0.0
-                    // Evaluate thresholds
+
                     let bpStatus: VitalSnapshot.VitalStatus = bpm < 70 ? .low : (bpm > 110 ? .high : .normal)
                     let spo2Status: VitalSnapshot.VitalStatus = spo2 < 92 ? .low : .normal
-                    let iaqStatus: VitalSnapshot.IAQStatus = iaq > 101 ? .poor : (iaq <= 100 ? .moderate : .good) // check
-                    
+                    let iaqStatus: VitalSnapshot.IAQStatus = iaq > 101 ? .poor : (iaq <= 100 ? .moderate : .good)
+
                     let existingVitals = NafasStore.shared.latestVitals[childID]
-                    
+
                     let newSnapshot = VitalSnapshot(
                         bp: "\(bpm)",
                         spO2: spo2,
@@ -167,8 +271,7 @@ class NafasMQTTManager: ObservableObject {
                         lastSync: self.getCurrentTime(),
                         deviceID: deviceID
                     )
-                    
-                    // Push to central NafasStore
+
                     NafasStore.shared.latestVitals[childID] = newSnapshot
                 }
             }
@@ -176,7 +279,7 @@ class NafasMQTTManager: ObservableObject {
             print("[MQTT] JSON Parsing error: \(error)")
         }
     }
-    
+
     private func getCurrentTime() -> String {
         let df = DateFormatter()
         df.dateFormat = "hh:mm a"

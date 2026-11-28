@@ -11,26 +11,27 @@ struct ChildDetailView: View {
     @State private var showEditChild = false
     @State private var showBluetoothConnection = false
     @State private var showDeleteAlert = false
+    @State private var showUnbindAlert = false
     @State private var dismissedAlerts: Set<String> = []
     @State private var menuOpen = false
     @Environment(\.dismiss) var dismiss
-    
-    //  Language toggle & helper function
+
+    // Language toggle & helper function
     @AppStorage("nafas_language") private var language = "English"
-    
+
     private func loc(_ key: String) -> String {
         let langCode = language == "Arabic" ? "ar" : "en"
         if let path = Bundle.main.path(forResource: langCode, ofType: "lproj"),
            let bundle = Bundle(path: path) { return NSLocalizedString(key, bundle: bundle, comment: "") }
         return NSLocalizedString(key, comment: "")
     }
-    
+
     private var currentChild: ChildModel {
         store.children.first(where: { $0.id == child.id }) ?? child
     }
     private var vitals: VitalSnapshot? {
-            store.latestVitals[child.id.uuidString]
-        }
+        store.latestVitals[child.id.uuidString]
+    }
     private var peakFlows: [PeakFlowEntry] {
         store.peakFlowLogs[child.id.uuidString] ?? []
     }
@@ -48,13 +49,13 @@ struct ChildDetailView: View {
         ZStack(alignment: .trailing) {
             // Main content
             Group {
-                if vitals != nil {
+                if vitals != nil || currentChild.isConnected {
                     connectedView
                 } else {
                     disconnectedView
                 }
             }
-            .navigationTitle(child.name)
+            .navigationTitle(currentChild.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -78,6 +79,7 @@ struct ChildDetailView: View {
                 onAddPeakFlow: { showAddPeakFlow = true },
                 onEditChild: { showEditChild = true },
                 onHealthHistory: { showHealthHistory = true },
+                onUnbindDevice: { showUnbindAlert = true },
                 onDeleteChild: { showDeleteAlert = true }
             )
             .frame(width: UIScreen.main.bounds.width * 0.82)
@@ -89,34 +91,51 @@ struct ChildDetailView: View {
         .sheet(isPresented: $showAddPeakFlow)   { AddPeakFlowView(child: currentChild) }
         .sheet(isPresented: $showEditChild)      { EditChildView(child: currentChild) }
         .sheet(isPresented: $showBluetoothConnection) {
-            BluetoothConnectionView(child: child, isNewChild: false)
+            BluetoothConnectionView(child: currentChild, isNewChild: false)
         }
         .alert(
-            String(format: loc("child_delete_title"), child.name),
+            language == "Arabic"
+                ? "فصل سوار \(currentChild.name)؟"
+                : "Unbind \(currentChild.name)'s Wristband?",
+            isPresented: $showUnbindAlert
+        ) {
+            Button(loc("child_delete_cancel"), role: .cancel) { }
+            Button(language == "Arabic" ? "فصل السوار" : "Unbind", role: .destructive) {
+                Task {
+                    await store.unbindDevice(for: currentChild)
+                }
+            }
+        } message: {
+            Text(
+                language == "Arabic"
+                    ? "سيتم إلغاء ربط السوار عن هذا الحساب ليتمكن مستخدم آخر من ربطه. ستبقى جميع السجلات الصحية السابقة محفوظة بأمان في حسابك."
+                    : "This will revoke access to the wristband so another account can pair it. All existing health records will remain safely stored in your account."
+            )
+        }
+        .alert(
+            String(format: loc("child_delete_title"), currentChild.name),
             isPresented: $showDeleteAlert
         ) {
             Button(loc("child_delete_cancel"), role: .cancel) { }
             Button(loc("child_delete_confirm"), role: .destructive) {
-                store.deleteChild(child.id.uuidString)
+                store.deleteChild(currentChild.id.uuidString)
                 dismiss()
             }
         } message: {
             Text(LocalizedStringKey("child_delete_message"))
         }
         .onAppear {
-                    if child.isConnected, let deviceID = child.deviceID {
-                        NafasMQTTManager.shared.connect(for: child.id.uuidString, deviceID: deviceID)
-                    } else if let safeEmail = UserProfileManager.shared.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                              safeEmail == "r18290230@gmail.com" {
-                        
-                        // 🚀 FORCE AWS CONNECTION FOR THE DEVELOPER SIMULATION
-                        print("🚨 DEBUG: Admin opened Demo Child. Forcing AWS MQTT Connection...")
-                        NafasMQTTManager.shared.connect(for: child.id.uuidString, deviceID: "wristband_1")
-                    }
-                }
-        .onChange(of: child.isConnected) { oldValue, newValue in
-            if newValue, let deviceID = child.deviceID {
-                NafasMQTTManager.shared.connect(for: child.id.uuidString, deviceID: deviceID)
+            if currentChild.isConnected, let deviceID = currentChild.deviceID, !deviceID.isEmpty {
+                NafasMQTTManager.shared.connect(for: currentChild.id.uuidString, deviceID: deviceID)
+            } else if let safeEmail = UserProfileManager.shared.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                      safeEmail == "r18290230@gmail.com" {
+                print("🚨 DEBUG: Admin opened Demo Child. Forcing AWS MQTT Connection...")
+                NafasMQTTManager.shared.connect(for: currentChild.id.uuidString, deviceID: "wristband_1")
+            }
+        }
+        .onChange(of: currentChild.isConnected) { _, newValue in
+            if newValue, let deviceID = currentChild.deviceID, !deviceID.isEmpty {
+                NafasMQTTManager.shared.connect(for: currentChild.id.uuidString, deviceID: deviceID)
             } else {
                 NafasMQTTManager.shared.disconnect()
             }
@@ -139,7 +158,7 @@ struct ChildDetailView: View {
 
                 if let v = vitals, v.spO2Status == .low, !dismissedAlerts.contains(spO2AlertId) {
                     alertBanner(
-                        message: String(format: loc("alert_spo2_dropped"), v.spO2, child.name),
+                        message: String(format: loc("alert_spo2_dropped"), v.spO2, currentChild.name),
                         alertId: spO2AlertId
                     )
                 }
@@ -150,47 +169,45 @@ struct ChildDetailView: View {
                     )
                 }
 
-                if let v = vitals {
-                    wristbandCard(lastSync: v.lastSync)
-                }
-                
+                wristbandCard(lastSync: vitals?.lastSync ?? loc("vital_updated_just_now"))
+
                 // 🚀 START NEW AI ALERT CARD 🚀
-                                if let alert = mqttManager.latestMLAlert, (alert.userId == currentChild.id.uuidString || alert.userId == "default_user") {
-                                    VStack(alignment: .leading, spacing: 12) {
-                                        HStack {
-                                            Image(systemName: "sparkles")
-                                                .foregroundStyle(alert.status == "attack" ? Color.nafasDanger : Color.nafasSuccess)
-                                            Text("AI Status: \(alert.status.capitalized)")
-                                                .font(.system(size: 16, weight: .bold))
-                                                .foregroundStyle(alert.status == "attack" ? Color.nafasDanger : Color.nafasSuccess)
-                                            Spacer()
-                                            Text(alert.status.uppercased())
-                                                .font(.system(size: 12, weight: .bold))
-                                                .foregroundStyle(.white)
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 4)
-                                                .background(alert.status == "attack" ? Color.nafasDanger : Color.nafasSuccess, in: Capsule())
-                                        }
-                                    }
-                                    .padding(16)
-                                    .background(Color.nafasSurface, in: RoundedRectangle(cornerRadius: 16))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 16)
-                                            .strokeBorder(alert.status == "attack" ? Color.nafasDanger.opacity(0.6) : Color.nafasSuccess.opacity(0.6), lineWidth: 1.5)
-                                    )
-                                }
-                                // 🚀 END NEW AI ALERT CARD 🚀
+                if let alert = mqttManager.latestMLAlert, (alert.userId == currentChild.id.uuidString || alert.userId == "default_user") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(alert.status == "attack" ? Color.nafasDanger : Color.nafasSuccess)
+                            Text("AI Status: \(alert.status.capitalized)")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(alert.status == "attack" ? Color.nafasDanger : Color.nafasSuccess)
+                            Spacer()
+                            Text(alert.status.uppercased())
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(alert.status == "attack" ? Color.nafasDanger : Color.nafasSuccess, in: Capsule())
+                        }
+                    }
+                    .padding(16)
+                    .background(Color.nafasSurface, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16)
+                            .strokeBorder(alert.status == "attack" ? Color.nafasDanger.opacity(0.6) : Color.nafasSuccess.opacity(0.6), lineWidth: 1.5)
+                    )
+                }
+                // 🚀 END NEW AI ALERT CARD 🚀
+
                 if hasActiveAlert && !currentChild.emergencyContacts.isEmpty {
                     emergencyCallCard
                 }
+
                 // --------------------------- simulation
                 if UserProfileManager.shared.email == "r18290230@gmail.com" {
-                    // Assuming you have access to the viewModel, or you can
-                    // instantiate a temporary one for the action if you aren't passing it normally
                     let simViewModel = ChildDetailViewModel(child: currentChild)
                     adminSimulationPanel(viewModel: simViewModel)
                 }
-                 // ---------------------------simulation
+                // --------------------------- simulation
 
                 HStack {
                     Text(LocalizedStringKey("vital_live_vitals"))
@@ -201,14 +218,13 @@ struct ChildDetailView: View {
                         .font(.nafasCaption())
                         .foregroundStyle(Color.nafasTextMuted)
                 }
-                
-                // ChildDetailView.swift: Declarative UI updating automatically
+
                 if let v = vitals {
                     HStack(spacing: 12) {
                         vitalCard(
                             icon: "heart.fill", iconColor: .red, iconBg: Color.red.opacity(0.12),
                             title: "Heart Rate",
-                            value: v.bp,    // Automatically binds to 88
+                            value: v.bp,
                             unit: "bpm",
                             status: bpStatusLabel(v.bpStatus),
                             statusColor: statusColor(v.bpStatus)
@@ -242,17 +258,13 @@ struct ChildDetailView: View {
     private var disconnectedView: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 24) {
-                
-                // 🚀 1. ADD THE SIMULATION PANEL HERE 🚀
-                                // Using the safe, lowercase email check we discussed
-                                if let safeEmail = UserProfileManager.shared.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                                   safeEmail == "r18290230@gmail.com" {
-                                   
-                                    let simViewModel = ChildDetailViewModel(child: currentChild)
-                                    adminSimulationPanel(viewModel: simViewModel)
-                                }
-                                // ----------------------------------------
-                
+
+                if let safeEmail = UserProfileManager.shared.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                   safeEmail == "r18290230@gmail.com" {
+                    let simViewModel = ChildDetailViewModel(child: currentChild)
+                    adminSimulationPanel(viewModel: simViewModel)
+                }
+
                 Button {
                     showBluetoothConnection = true
                 } label: {
@@ -348,7 +360,7 @@ struct ChildDetailView: View {
                         Text("---")
                             .font(.system(size: 24, weight: .bold))
                             .foregroundStyle(Color.nafasTextMuted)
-                        GeometryReader { geo in
+                        GeometryReader { _ in
                             ZStack(alignment: .leading) {
                                 RoundedRectangle(cornerRadius: 4)
                                     .fill(Color.nafasDivider).frame(height: 8)
@@ -450,7 +462,7 @@ struct ChildDetailView: View {
             Text("---")
                 .font(.system(size: 24, weight: .bold))
                 .foregroundStyle(Color.nafasTextMuted)
-            GeometryReader { geo in
+            GeometryReader { _ in
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 4).fill(Color.nafasDivider).frame(height: 8)
                     RoundedRectangle(cornerRadius: 4)
@@ -554,56 +566,54 @@ struct ChildDetailView: View {
     }
 
     // MARK: - Emergency Call Card
-        private var emergencyCallCard: some View {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "phone.fill").foregroundStyle(Color.nafasDanger)
-                    Text(LocalizedStringKey("emergency_call_title"))
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(Color.nafasTextPrimary)
-                }
-                
-                // Loop through the new EmergencyContact objects
-                ForEach(currentChild.emergencyContacts) { contact in
-                    Button {
-                        let cleanPhone = contact.phoneNumber.filter { "0123456789+".contains($0) }
-                        if let url = URL(string: "tel://\(cleanPhone)") {
-                            UIApplication.shared.open(url)
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "phone.arrow.up.right")
-                                .font(.system(size: 15, weight: .semibold))
-                            
-                            // Display the contact's Name and Number stacked cleanly
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(contact.name)
-                                    .font(.system(size: 15, weight: .semibold))
-                                Text(contact.phoneNumber)
-                                    .font(.system(size: 13, weight: .regular))
-                                    .opacity(0.8) // Slightly fade the number so the name pops
-                            }
-                            
-                            Spacer()
-                            
-                            Text(LocalizedStringKey("emergency_call_button"))
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14).padding(.vertical, 7)
-                                .background(Color.nafasDanger, in: Capsule())
-                        }
-                        .foregroundStyle(Color.nafasDanger)
-                        .padding(12)
-                        .background(Color.nafasDanger.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(Color.nafasDanger.opacity(0.3), lineWidth: 1))
+    private var emergencyCallCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "phone.fill").foregroundStyle(Color.nafasDanger)
+                Text(LocalizedStringKey("emergency_call_title"))
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.nafasTextPrimary)
+            }
+
+            ForEach(currentChild.emergencyContacts) { contact in
+                Button {
+                    let cleanPhone = contact.phoneNumber.filter { "0123456789+".contains($0) }
+                    if let url = URL(string: "tel://\(cleanPhone)") {
+                        UIApplication.shared.open(url)
                     }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "phone.arrow.up.right")
+                            .font(.system(size: 15, weight: .semibold))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(contact.name)
+                                .font(.system(size: 15, weight: .semibold))
+                            Text(contact.phoneNumber)
+                                .font(.system(size: 13, weight: .regular))
+                                .opacity(0.8)
+                        }
+
+                        Spacer()
+
+                        Text(LocalizedStringKey("emergency_call_button"))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(Color.nafasDanger, in: Capsule())
+                    }
+                    .foregroundStyle(Color.nafasDanger)
+                    .padding(12)
+                    .background(Color.nafasDanger.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.nafasDanger.opacity(0.3), lineWidth: 1))
                 }
             }
-            .padding(14)
-            .background(Color.nafasSurface, in: RoundedRectangle(cornerRadius: 16))
-            .shadow(color: Color.nafasDanger.opacity(0.1), radius: 6, y: 2)
         }
+        .padding(14)
+        .background(Color.nafasSurface, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: Color.nafasDanger.opacity(0.1), radius: 6, y: 2)
+    }
 
     private func wristbandCard(lastSync: String) -> some View {
         HStack(spacing: 14) {
@@ -614,10 +624,9 @@ struct ChildDetailView: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(LocalizedStringKey("wristband_connected_title"))
-                    .font(.system(size: 15, weight: .bold)).foregroundStyle(Color.nafasTextPrimary)
+                    .font(.system(size: 15, weight: .bold)).foregroundStyle(Color.nafasTextPrimary).lineLimit(1)
                 Text(String(
-                    format: loc("wristband_device_sync"),
-                    child.deviceID ?? loc("device_id_unknown"),
+                    format:
                     String(format: loc("wristband_last_sync"), lastSync)
                 ))
                 .font(.nafasCaption()).foregroundStyle(Color.nafasTextMuted)
@@ -708,8 +717,8 @@ struct ChildDetailView: View {
         df.setLocalizedDateFormatFromTemplate("EEE, d MMM")
         let todayString = df.string(from: Date())
 
-        let history = store.historyEntries[child.id.uuidString] ?? []
-        let peaks   = store.peakFlowLogs[child.id.uuidString]  ?? []
+        let history = store.historyEntries[currentChild.id.uuidString] ?? []
+        let peaks   = store.peakFlowLogs[currentChild.id.uuidString]  ?? []
 
         let todayHistory = history.filter { $0.date == todayString }
         let todayPeaks   = peaks.filter   { $0.date == todayString }
@@ -771,21 +780,19 @@ struct ChildSideMenuView: View {
     let onAddPeakFlow: () -> Void
     let onEditChild: () -> Void
     let onHealthHistory: () -> Void
+    let onUnbindDevice: () -> Void
     let onDeleteChild: () -> Void
 
     @ObservedObject var userManager = UserProfileManager.shared
     @AppStorage("nafas_dark_mode") private var darkMode = false
     @AppStorage("nafas_language") private var language = "English"
-    
+
     private func loc(_ key: String) -> String {
         let langCode = language == "Arabic" ? "ar" : "en"
         if let path = Bundle.main.path(forResource: langCode, ofType: "lproj"),
            let bundle = Bundle(path: path) { return NSLocalizedString(key, bundle: bundle, comment: "") }
         return NSLocalizedString(key, comment: "")
     }
-
-    private var userName: String { userManager.displayName ?? child.name }
-    private var initial: String  { String(userName.prefix(1)).uppercased() }
 
     private var localizedLanguageLabel: String {
         language == "English" ? loc("English") : loc("Arabic")
@@ -843,7 +850,6 @@ struct ChildSideMenuView: View {
                 Divider().padding(.horizontal, 24)
 
                 VStack(spacing: 6) {
-                    // Replace your current emergency contacts block with this:
                     if !child.emergencyContacts.isEmpty {
                         ForEach(child.emergencyContacts) { contact in
                             contactRow(name: contact.name, phone: contact.phoneNumber) {
@@ -854,8 +860,8 @@ struct ChildSideMenuView: View {
                                 }
                             }
                         }
-                        
-                        Divider().padding(.vertical, 8) // Optional: separates contacts from standard menu items
+
+                        Divider().padding(.vertical, 8)
                     }
                     row(icon: "pencil",    labelKey: "child_menu_edit_info")      { close(); onEditChild() }
                     row(icon: "calendar",  labelKey: "child_menu_health_history") { close(); onHealthHistory() }
@@ -863,6 +869,12 @@ struct ChildSideMenuView: View {
                     valueRow(icon: "globe", labelKey: "menu_language", value: localizedLanguageLabel, action: toggleLanguage)
 
                     Divider().padding(.vertical, 8)
+
+                    if child.isConnected {
+                        unbindRow {
+                            close(); onUnbindDevice()
+                        }
+                    }
 
                     destructiveRow(icon: "trash", labelKey: "child_menu_delete") {
                         close(); onDeleteChild()
@@ -895,6 +907,31 @@ struct ChildSideMenuView: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.nafasTextMuted)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 13)
+            .background(Color.nafasBackground, in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    @ViewBuilder
+    private func unbindRow(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.nafasWarning.opacity(0.14))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: "link")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Color.nafasWarning)
+                }
+                Text(language == "Arabic" ? "فصل السوار" : "Unbind Wristband")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Color.nafasWarning)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.nafasWarning.opacity(0.7))
             }
             .padding(.horizontal, 14).padding(.vertical, 13)
             .background(Color.nafasBackground, in: RoundedRectangle(cornerRadius: 14))
@@ -967,28 +1004,27 @@ struct ChildSideMenuView: View {
                 .foregroundStyle(Color.nafasPrimary)
         }
     }
-    // MARK: - 🚀 Perfect Arabic Plural Helper
-        private func ageLabel(_ age: Int) -> String {
-            if language == "Arabic" {
-                switch age {
-                case 0: return "أقل من سنة"
-                case 1: return "سنة واحدة"
-                case 2: return "سنتان"
-                case 3...10: return "\(age) سنوات"
-                default: return "\(age) سنة"
-                }
-            } else {
-                return "\(age) years old"
+
+    private func ageLabel(_ age: Int) -> String {
+        if language == "Arabic" {
+            switch age {
+            case 0: return "أقل من سنة"
+            case 1: return "سنة واحدة"
+            case 2: return "سنتان"
+            case 3...10: return "\(age) سنوات"
+            default: return "\(age) سنة"
             }
+        } else {
+            return "\(age) years old"
         }
-    
-    
+    }
+
     @ViewBuilder
     private func contactRow(name: String, phone: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 14) {
                 iconBox("phone.fill")
-                
+
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name)
                         .font(.system(size: 15, weight: .semibold))
@@ -997,12 +1033,12 @@ struct ChildSideMenuView: View {
                         .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(Color.nafasTextMuted)
                 }
-                
+
                 Spacer()
-                
+
                 Image(systemName: "phone.arrow.up.right")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.nafasDanger) // Keeps the emergency context clear
+                    .foregroundStyle(Color.nafasDanger)
             }
             .padding(.horizontal, 14).padding(.vertical, 13)
             .background(Color.nafasBackground, in: RoundedRectangle(cornerRadius: 14))
@@ -1013,7 +1049,7 @@ struct ChildSideMenuView: View {
 // ---------------------------simulation
 // MARK: - Admin Simulation Panel
 extension ChildDetailView {
-    
+
     @ViewBuilder
     private func adminSimulationPanel(viewModel: ChildDetailViewModel) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1025,36 +1061,32 @@ extension ChildDetailView {
                     .foregroundStyle(Color.nafasTextPrimary)
             }
             .padding(.horizontal, 20)
-            
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    // Inside adminSimulationPanel extension in ChildDetailView.swift
-                    HStack(spacing: 12) {
-                        simulationButton(title: "High Risk", icon: "exclamationmark.triangle.fill", color: .nafasDanger) {
-                            viewModel.runSimulation(scenario: .highRisk)
-                        }
-                        
-                        simulationButton(title: "Moderate Risk", icon: "exclamationmark.circle.fill", color: .nafasWarning) {
-                            viewModel.runSimulation(scenario: .moderateRisk)
-                        }
-                        
-                        simulationButton(title: "Low Risk", icon: "info.circle.fill", color: .nafasSuccess) {
-                            viewModel.runSimulation(scenario: .lowRisk)
-                        }
-                        
-                        simulationButton(title: "Dusty / Smoke", icon: "smoke.fill", color: .gray) {
-                            viewModel.runSimulation(scenario: .dustyEnvironment)
-                        }
+                    simulationButton(title: "High Risk", icon: "exclamationmark.triangle.fill", color: .nafasDanger) {
+                        viewModel.runSimulation(scenario: .highRisk)
+                    }
+
+                    simulationButton(title: "Moderate Risk", icon: "exclamationmark.circle.fill", color: .nafasWarning) {
+                        viewModel.runSimulation(scenario: .moderateRisk)
+                    }
+
+                    simulationButton(title: "Low Risk", icon: "info.circle.fill", color: .nafasSuccess) {
+                        viewModel.runSimulation(scenario: .lowRisk)
+                    }
+
+                    simulationButton(title: "Dusty / Smoke", icon: "smoke.fill", color: .gray) {
+                        viewModel.runSimulation(scenario: .dustyEnvironment)
                     }
                 }
                 .padding(.horizontal, 20)
             }
         }
         .padding(.vertical, 16)
-        // Clean, minimal background separating it from user content
         .background(Color.nafasPrimary.opacity(0.05))
     }
-    
+
     @ViewBuilder
     private func simulationButton(title: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -1069,7 +1101,7 @@ extension ChildDetailView {
             .frame(width: 100, height: 80)
             .background(
                 RoundedRectangle(cornerRadius: 16)
-                    .fill(Color.nafasSurface.opacity(0.8)) // Slight transparency for a minimal look
+                    .fill(Color.nafasSurface.opacity(0.8))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16)

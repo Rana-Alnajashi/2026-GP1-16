@@ -41,7 +41,15 @@ struct AuthenticationView: View {
     private var heroSection: some View {
         VStack(spacing: 10) {
             Spacer().frame(height: 56)
-            NafasLogoMark(size: 72)
+            Circle()
+                .fill(Color.white)
+                .frame(width: 72, height: 72)
+                .overlay {
+                    Image("NafasLogo")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 46, height: 46)
+                }
             Text("app_name").font(.system(size: 34, weight: .black)).foregroundStyle(Color.nafasTextPrimary)
             Text("app_tagline").font(.nafasCaption()).foregroundStyle(Color.nafasTextMuted)
             Spacer().frame(height: 28)

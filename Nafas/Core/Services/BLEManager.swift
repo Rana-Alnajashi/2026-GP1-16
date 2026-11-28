@@ -4,13 +4,15 @@ import Combine
 
 // MARK: - BLE Configuration
 struct BLEConfig {
-    static let serviceUUID = CBUUID(string: "4fafc201-1fb5-459e-8fcc-c5c9c331914b")
-    static let ssidCharUUID     = CBUUID(string: "beb5483e-36e1-4688-b7f5-ea07361b26a8")
-    static let passwordCharUUID = CBUUID(string: "1c95d5e3-d8f7-413a-bf3d-7a2e5d7be87e")
-    static let statusCharUUID   = CBUUID(string: "d1a7e84c-5ef2-4d9a-b9c3-f8a6b3c21e07")
+    static let serviceUUID        = CBUUID(string: "4fafc201-1fb5-459e-8fcc-c5c9c331914b")
+    static let ssidCharUUID       = CBUUID(string: "beb5483e-36e1-4688-b7f5-ea07361b26a8")
+    static let passwordCharUUID   = CBUUID(string: "1c95d5e3-d8f7-413a-bf3d-7a2e5d7be87e")
+    static let statusCharUUID     = CBUUID(string: "d1a7e84c-5ef2-4d9a-b9c3-f8a6b3c21e07")
+    static let deviceIDCharUUID   = CBUUID(string: "e2b8f95d-6f03-4e0b-c0d4-09b7c4d32f08")
+    static let sessionCharUUID    = CBUUID(string: "f3c90a6e-7014-4f1c-d1e5-1ac8d5e43019")
     static let batteryServiceUUID = CBUUID(string: "180F")
     static let batteryLevelUUID   = CBUUID(string: "2A19")
-    static let deviceName = "NAFAS WRISTBAND"
+    static let deviceName         = "NAFAS WRISTBAND"
     static let scanTimeout: TimeInterval = 15
 }
 
@@ -40,6 +42,7 @@ final class BLEManager: NSObject, ObservableObject {
     @Published var state: BLEConnectionState = .idle
     @Published var discoveredDevices: [BluetoothDevice] = []
     @Published var connectionProgress: Double = 0.0
+    @Published var hardwareDeviceID: String?
 
     private var central: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
@@ -48,6 +51,8 @@ final class BLEManager: NSObject, ObservableObject {
     private var ssidChar: CBCharacteristic?
     private var passwordChar: CBCharacteristic?
     private var statusChar: CBCharacteristic?
+    private var deviceIDChar: CBCharacteristic?
+    private var sessionChar: CBCharacteristic?
 
     private var scanTimer: Timer?
     private var connectionTimer: Timer?
@@ -61,15 +66,15 @@ final class BLEManager: NSObject, ObservableObject {
     func startScanning() {
         discoveredDevices.removeAll()
         connectionProgress = 0
+        hardwareDeviceID = nil
         state = .scanning
         if central.state == .poweredOn {
             performActualScan()
         } else if central.state != .unknown && central.state != .resetting {
-            // If it's explicitly off or unauthorized, fail immediately.
             state = .failed(bleStateMessage(central.state))
         }
     }
-    
+
     private func performActualScan() {
         central.scanForPeripherals(withServices: nil, options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false
@@ -91,13 +96,13 @@ final class BLEManager: NSObject, ObservableObject {
             return
         }
         state = .connecting
+        hardwareDeviceID = nil
         targetPeripheral = peripheral
         peripheral.delegate = self
         central.connect(peripheral, options: nil)
         connectionTimer?.invalidate()
         connectionTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: false) { [weak self] _ in
             guard let self = self else { return }
-            // If we are still "connecting" after 10s, kill the attempt.
             if case .connecting = self.state {
                 self.central.cancelPeripheralConnection(peripheral)
                 self.state = .failed("ble_connection_timeout")
@@ -105,15 +110,17 @@ final class BLEManager: NSObject, ObservableObject {
         }
     }
 
-    func sendWiFiCredentials(_ credentials: WiFiCredentials) {
+    func sendWiFiCredentials(_ credentials: WiFiCredentials, sessionToken: String) {
         guard let peripheral = connectedPeripheral,
               let ssid = ssidChar,
-              let pwd = passwordChar else {
+              let pwd = passwordChar,
+              let session = sessionChar else {
             state = .failed("ble_not_connected")
             return
         }
         guard let ssidData = credentials.ssid.data(using: .utf8),
-              let pwdData  = credentials.password.data(using: .utf8) else {
+              let pwdData  = credentials.password.data(using: .utf8),
+              let tokenData = sessionToken.data(using: .utf8) else {
             state = .failed("ble_invalid_credentials")
             return
         }
@@ -124,10 +131,16 @@ final class BLEManager: NSObject, ObservableObject {
 
         peripheral.writeValue(ssidData, for: ssid, type: .withResponse)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             guard let self else { return }
             peripheral.writeValue(pwdData, for: pwd, type: .withResponse)
             self.connectionProgress = 0.6
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            peripheral.writeValue(tokenData, for: session, type: .withResponse)
+            self.connectionProgress = 0.75
         }
     }
 
@@ -140,6 +153,7 @@ final class BLEManager: NSObject, ObservableObject {
         connectedPeripheral = nil
         targetPeripheral = nil
         pendingCredentials = nil
+        hardwareDeviceID = nil
         resetCharacteristics()
     }
 
@@ -156,14 +170,16 @@ final class BLEManager: NSObject, ObservableObject {
         ssidChar = nil
         passwordChar = nil
         statusChar = nil
+        deviceIDChar = nil
+        sessionChar = nil
     }
 
     private func bleStateMessage(_ s: CBManagerState) -> String {
         switch s {
-        case .poweredOff:  return "ble_powered_off"
+        case .poweredOff:   return "ble_powered_off"
         case .unauthorized: return "ble_unauthorized"
         case .unsupported:  return "ble_unsupported"
-        default:           return "ble_unavailable"
+        default:            return "ble_unavailable"
         }
     }
 
@@ -221,7 +237,7 @@ extension BLEManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         connectedPeripheral = peripheral
         connectionProgress = 0.3
-        
+
         peripheral.discoverServices([BLEConfig.serviceUUID, BLEConfig.batteryServiceUUID])
     }
 
@@ -241,7 +257,7 @@ extension BLEManager: CBCentralManagerDelegate {
         error: Error?
     ) {
         connectionTimer?.invalidate()
-        
+
         guard connectedPeripheral?.identifier == peripheral.identifier else { return }
         connectedPeripheral = nil
         resetCharacteristics()
@@ -267,7 +283,13 @@ extension BLEManager: CBPeripheralDelegate {
         for service in services {
             if service.uuid == BLEConfig.serviceUUID {
                 peripheral.discoverCharacteristics(
-                    [BLEConfig.ssidCharUUID, BLEConfig.passwordCharUUID, BLEConfig.statusCharUUID],
+                    [
+                        BLEConfig.ssidCharUUID,
+                        BLEConfig.passwordCharUUID,
+                        BLEConfig.statusCharUUID,
+                        BLEConfig.deviceIDCharUUID,
+                        BLEConfig.sessionCharUUID
+                    ],
                     for: service
                 )
             } else if service.uuid == BLEConfig.batteryServiceUUID {
@@ -289,6 +311,11 @@ extension BLEManager: CBPeripheralDelegate {
                 ssidChar = char
             case BLEConfig.passwordCharUUID:
                 passwordChar = char
+            case BLEConfig.sessionCharUUID:
+                sessionChar = char
+            case BLEConfig.deviceIDCharUUID:
+                deviceIDChar = char
+                peripheral.readValue(for: char)
             case BLEConfig.statusCharUUID:
                 statusChar = char
                 if char.properties.contains(.notify) {
@@ -300,7 +327,9 @@ extension BLEManager: CBPeripheralDelegate {
                 break
             }
         }
-        if ssidChar != nil && passwordChar != nil {
+
+        if ssidChar != nil && passwordChar != nil && sessionChar != nil &&
+           (deviceIDChar == nil || hardwareDeviceID != nil) {
             connectionTimer?.invalidate()
             connectionProgress = 0.7
             if state != .connected {
@@ -315,8 +344,21 @@ extension BLEManager: CBPeripheralDelegate {
         error: Error?
     ) {
         guard error == nil, let data = characteristic.value else { return }
-        if characteristic.uuid == BLEConfig.statusCharUUID,
-           let text = String(data: data, encoding: .utf8) {
+        if characteristic.uuid == BLEConfig.deviceIDCharUUID,
+           let mac = String(data: data, encoding: .utf8)?
+               .trimmingCharacters(in: .whitespacesAndNewlines)
+               .uppercased(),
+           !mac.isEmpty {
+            hardwareDeviceID = mac
+            if ssidChar != nil && passwordChar != nil && sessionChar != nil {
+                connectionTimer?.invalidate()
+                connectionProgress = 0.7
+                if state != .connected {
+                    state = .connected
+                }
+            }
+        } else if characteristic.uuid == BLEConfig.statusCharUUID,
+                  let text = String(data: data, encoding: .utf8) {
             handleStatusNotification(text)
         } else if characteristic.uuid == BLEConfig.batteryLevelUUID,
                   data.count >= 1 {
@@ -338,7 +380,7 @@ extension BLEManager: CBPeripheralDelegate {
             state = .failed(error.localizedDescription)
             return
         }
-        if characteristic.uuid == BLEConfig.passwordCharUUID {
+        if characteristic.uuid == BLEConfig.sessionCharUUID {
             connectionProgress = 0.8
         }
     }

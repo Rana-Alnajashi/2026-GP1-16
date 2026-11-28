@@ -2,8 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Nafas needs your location to provide accurate, real-time weather and air quality advice for your child</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -13,7 +11,7 @@
 			<string>Google Sign In</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>com.googleusercontent.apps.627262073258-u2lqt1bbu5b3lfc29tjhc84ejckdlmbe</string>
+				<string>com.googleusercontent.apps.627262073258-to0u5mdbokduegckdmi9pc96i2quul3t</string>
 			</array>
 		</dict>
 		<dict>
@@ -21,14 +19,14 @@
 			<string>Editor</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>app-1-627262073258-ios-94f410277e5574e1b423d3</string>
+				<string>app-1-627262073258-ios-d9363f2fd8650e42b423d3</string>
 			</array>
 		</dict>
 	</array>
 	<key>FirebaseAppDelegateProxyEnabled</key>
-	<true/>
+	<false/>
 	<key>GIDClientID</key>
-	<string>627262073258-u2lqt1bbu5b3lfc29tjhc84ejckdlmbe.apps.googleusercontent.com</string>
+	<string>627262073258-to0u5mdbokduegckdmi9pc96i2quul3t.apps.googleusercontent.com</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>IBMPlexSansArabic-Regular.ttf</string>

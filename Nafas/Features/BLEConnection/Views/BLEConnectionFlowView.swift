@@ -92,7 +92,9 @@ struct BLEConnectionFlowView: View {
                                 BLEWiFiInputView(
                                     viewModel: viewModel,
                                     device: selectedDevice,
-                                    onSubmit: { viewModel.sendWiFiCredentials() },
+                                    onSubmit: {
+                                        viewModel.sendWiFiCredentials(for: child.id.uuidString)
+                                    },
                                     onBack: {
                                         viewModel.disconnect()
                                         viewModel.startScanning()
@@ -139,7 +141,6 @@ struct BLEConnectionFlowView: View {
 
             Spacer()
 
-            // 🚀 FIX: Directly outputs the localized key to SwiftUI
             Text(stepTitle)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.nafasTextPrimary)
@@ -158,7 +159,6 @@ struct BLEConnectionFlowView: View {
 
     // MARK: - Step metadata
 
-    // 🚀 FIX: Switched to LocalizedStringKey to respect the app toggle
     private var stepTitle: LocalizedStringKey {
         switch currentStep {
         case .instructions: return "ble_connect_title"
@@ -197,7 +197,10 @@ struct BLEConnectionFlowView: View {
         var updated = child
         if let device = selectedDevice {
             updated.isConnected = true
-            updated.deviceID = device.deviceID
+            let resolvedID = (viewModel.hardwareDeviceID ?? device.deviceID)
+                .uppercased()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            updated.deviceID = resolvedID
         }
         NafasStore.shared.updateChild(updated)
         dismiss()
@@ -231,20 +234,19 @@ struct BLEInstructionsView: View {
     let child: ChildModel
     let onConnect: () -> Void
     let onSkip: () -> Void
-    
-    // 🚀 FIX: AppStorage for dynamic format translations
+
     @AppStorage("nafas_language") private var language = "English"
-    
+
     private func loc(_ key: String) -> String {
         let langCode = language == "Arabic" ? "ar" : "en"
         if let path = Bundle.main.path(forResource: langCode, ofType: "lproj"),
            let bundle = Bundle(path: path) { return NSLocalizedString(key, bundle: bundle, comment: "") }
         return NSLocalizedString(key, comment: "")
     }
-    
+
     var body: some View {
         VStack(spacing: 28) {
-            
+
             VStack(spacing: 10) {
                 ZStack {
                     if let data = child.avatarImageData, let img = UIImage(data: data) {
@@ -255,23 +257,21 @@ struct BLEInstructionsView: View {
                         Text(String(child.name.prefix(1))).font(.system(size: 32, weight: .bold)).foregroundStyle(.white)
                     }
                 }
-                
-                // 🚀 FIX: Uses localized helper
+
                 Text(String(format: loc("ble_connect_child_title"), child.name))
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(Color.nafasTextPrimary)
                     .multilineTextAlignment(.center)
-                
+
                 Text(LocalizedStringKey("ble_connect_wristband"))
                     .font(.subheadline)
                     .foregroundStyle(Color.nafasTextMuted)
                     .multilineTextAlignment(.center)
             }
             .padding(.top, 16)
-            
+
             // ── Steps ─────────────────────────────────────────────────
             VStack(spacing: 12) {
-                // 🚀 FIX: Passing keys directly instead of evaluated strings
                 BLEConnectionStep(
                     icon: "battery.75", iconColor: .nafasSuccess,
                     titleKey: "bt_step1_title", descKey: "bt_step1_desc"
@@ -285,7 +285,7 @@ struct BLEInstructionsView: View {
                     titleKey: "bt_step3_title", descKey: "bt_step3_desc"
                 )
             }
-            
+
             // ── Actions ───────────────────────────────────────────────
             VStack(spacing: 12) {
                 Button(action: onConnect) {
@@ -312,19 +312,19 @@ struct BLEConnectingView: View {
     let state: BLEConnectionState
     let onRetry: () -> Void
     let onSkip: () -> Void
-    
+
     var body: some View {
         VStack(spacing: 28) {
             Spacer()
-            
+
             if case .connecting = state {
                 connectingContent
             } else if case .failed(let msg) = state {
                 failedContent(msg)
             }
-            
+
             Spacer()
-            
+
             if case .failed = state {
                 VStack(spacing: 12) {
                     Button(action: onRetry) {
@@ -343,7 +343,7 @@ struct BLEConnectingView: View {
             }
         }
     }
-    
+
     private var connectingContent: some View {
         VStack(spacing: 20) {
             ZStack {
@@ -361,7 +361,7 @@ struct BLEConnectingView: View {
             }
         }
     }
-    
+
     private func failedContent(_ locKey: String) -> some View {
         VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -378,8 +378,8 @@ struct BLEConnectingView: View {
 struct BLEConnectionStep: View {
     let icon: String
     let iconColor: Color
-    let titleKey: String // 🚀 FIX: Accepts Key
-    let descKey: String  // 🚀 FIX: Accepts Key
+    let titleKey: String
+    let descKey: String
 
     var body: some View {
         HStack(spacing: 14) {
