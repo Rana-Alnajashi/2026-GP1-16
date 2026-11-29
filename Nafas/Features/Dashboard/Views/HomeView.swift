@@ -81,9 +81,10 @@ struct HomeView: View {
         .sheet(isPresented: $showAddChild) {
             AddChildView()
         }
-        .sheet(isPresented: $showNotifications) {
-            NotificationsView()
-        }
+        // 1. Inside HomeView, update the notifications sheet modifier:
+                .sheet(isPresented: $showNotifications) {
+                    NotificationsView(vm: vm)
+                }
     }
     
     private func toggleMenu() {
@@ -448,19 +449,21 @@ struct SideMenuView: View {
     }
 }
 
+// 2. Replace AppNotification and NotificationsView at the bottom of HomeView.swift:
 // MARK: - Notifications View
 struct AppNotification: Identifiable {
     let id: String
     let icon: String
     let iconColor: Color
-    let titleKey: String
-    let bodyKey: String
+    let title: Text
+    let body: Text
     let timeKey: String
     let isAlert: Bool
 }
 
 struct NotificationsView: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject var vm: HomeViewModel
     @ObservedObject private var store = NafasStore.shared
     @AppStorage("nafas_language") private var language = "English"
     
@@ -478,8 +481,8 @@ struct NotificationsView: View {
                             id: alertId,
                             icon: "exclamationmark.triangle.fill",
                             iconColor: Color.nafasDanger,
-                            titleKey: "notif_attack_title",
-                            bodyKey: "notif_attack_body",
+                            title: Text(LocalizedStringKey("notif_attack_title")),
+                            body: Text(LocalizedStringKey("notif_attack_body")),
                             timeKey: "vital_updated_just_now",
                             isAlert: true
                         )
@@ -493,10 +496,10 @@ struct NotificationsView: View {
             activeNotifs.append(
                 AppNotification(
                     id: weatherId,
-                    icon: "wind",
+                    icon: vm.weatherIcon,
                     iconColor: Color.nafasPrimary,
-                    titleKey: "Weather_Today",
-                    bodyKey: "Weather_Advice",
+                    title: Text("\(Text(vm.weatherTitle)) • \(vm.temperatureText)"),
+                    body: Text(vm.parentAdvice),
                     timeKey: "notif_time_1h",
                     isAlert: false
                 )
@@ -559,7 +562,7 @@ struct NotificationsView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(LocalizedStringKey(notif.titleKey))
+                    notif.title
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Color.nafasTextPrimary)
                     Spacer()
@@ -567,7 +570,7 @@ struct NotificationsView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Color.nafasTextMuted)
                 }
-                Text(LocalizedStringKey(notif.bodyKey))
+                notif.body
                     .font(.system(size: 13))
                     .foregroundStyle(Color.nafasTextMuted)
                     .fixedSize(horizontal: false, vertical: true)
