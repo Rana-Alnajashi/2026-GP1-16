@@ -70,6 +70,9 @@ extension AuthenticationManager {
 extension AuthenticationManager {
   
     func sendPhoneVerification(phoneNumber: String) async throws -> String {
+        // Skips Safari reCAPTCHA and silent push checks for Firebase test numbers on the Spark plan
+        Auth.auth().settings?.isAppVerificationDisabledForTesting = true
+        
         return try await withCheckedThrowingContinuation { continuation in
             PhoneAuthProvider.provider().verifyPhoneNumber(phoneNumber, uiDelegate: nil) { verificationID, error in
                 if let error = error {
@@ -91,22 +94,20 @@ extension AuthenticationManager {
         )
         return try await signIn(credential: credential)
     }
+
     // MARK: - Account Linking
-        @discardableResult
-        func linkPhone(verificationID: String, verificationCode: String) async throws -> AuthDataResultModel {
-            // 1. Make sure we actually have a user logged in (e.g., via Google)
-            guard let currentUser = Auth.auth().currentUser else {
-                throw URLError(.userAuthenticationRequired)
-            }
-            
-            // 2. Create the phone credential just like normal
-            let credential = PhoneAuthProvider.provider().credential(
-                withVerificationID: verificationID,
-                verificationCode: verificationCode
-            )
-            
-            // 3. 🚀 LINK the credential to the current user instead of signing in!
-            let authDataResult = try await currentUser.link(with: credential)
-            return AuthDataResultModel(user: authDataResult.user)
+    @discardableResult
+    func linkPhone(verificationID: String, verificationCode: String) async throws -> AuthDataResultModel {
+        guard let currentUser = Auth.auth().currentUser else {
+            throw URLError(.userAuthenticationRequired)
         }
+        
+        let credential = PhoneAuthProvider.provider().credential(
+            withVerificationID: verificationID,
+            verificationCode: verificationCode
+        )
+        
+        let authDataResult = try await currentUser.link(with: credential)
+        return AuthDataResultModel(user: authDataResult.user)
+    }
 }

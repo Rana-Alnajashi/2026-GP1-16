@@ -16,11 +16,24 @@ final class AuthenticationViewModel: ObservableObject {
     @Published var isPhoneAuthLoading: Bool = false
     @Published var phoneAuthError: String? = nil
     
-    // 🚀 Tracks if the user clicked "New User" or "Existing Account"
+    // Tracks if the user clicked "New User" or "Existing Account"
     @Published var isRegistration: Bool = false
     
-    var fullPhoneNumber: String { "\(countryCode)\(localPhoneNumber)" }
-    var isPhoneInputValid: Bool { localPhoneNumber.count >= 9 }
+    var fullPhoneNumber: String {
+        var digits = localPhoneNumber.filter(\.isNumber)
+        if digits.hasPrefix("0") {
+            digits.removeFirst()
+        }
+        return "\(countryCode)\(digits)"
+    }
+    
+    var isPhoneInputValid: Bool {
+        var digits = localPhoneNumber.filter(\.isNumber)
+        if digits.hasPrefix("0") {
+            digits.removeFirst()
+        }
+        return digits.count >= 9
+    }
     
     // MARK: - Google Sign-In
     func signInGoogle() async throws -> Bool {
@@ -43,13 +56,22 @@ final class AuthenticationViewModel: ObservableObject {
         isPhoneAuthLoading = false
     }
     
+    @discardableResult
     func verifyOTPAndSignIn() async throws -> Bool {
         guard let id = verificationID else { throw URLError(.badServerResponse) }
         let result = try await AuthenticationManager.shared.signInWithPhone(
             verificationID: id,
             verificationCode: otpCode
         )
-        return try await processDatabase(authUser: result)
+        let allowed = try await processDatabase(authUser: result)
+        if !allowed {
+            throw NSError(
+                domain: "NafasAuth",
+                code: 403,
+                userInfo: [NSLocalizedDescriptionKey: phoneAuthError ?? "Authentication failed."]
+            )
+        }
+        return true
     }
     
     // MARK: - THE DATABASE GATEKEEPER
@@ -58,16 +80,15 @@ final class AuthenticationViewModel: ObservableObject {
         let parentRef = db.collection("parents").document(authUser.uid)
         let document = try await parentRef.getDocument()
         
-        // 🚀 CRITICAL FIX: Always save the email locally immediately upon successful auth
         if let email = authUser.email {
             UserProfileManager.shared.email = email
-            print("🚨 DEBUG: Saved email to UserProfileManager: \(email)")
+            print("DEBUG: Saved email to UserProfileManager: \(email)")
         } else {
-            print("🚨 DEBUG: AuthUser did not contain an email!")
+            print("DEBUG: AuthUser did not contain an email!")
         }
         
         if isRegistration {
-            // 🟢 REGISTRATION FLOW
+            // REGISTRATION FLOW
             if document.exists {
                 phoneAuthError = "An account already exists. Please go back and Log In."
                 try? Auth.auth().signOut()
@@ -90,7 +111,7 @@ final class AuthenticationViewModel: ObservableObject {
             return true
             
         } else {
-            // 🔵 LOGIN FLOW
+            // LOGIN FLOW
             if document.exists {
                 if let data = document.data(), let savedName = data["displayName"] as? String {
                     UserProfileManager.shared.displayName = savedName
