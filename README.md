@@ -100,7 +100,8 @@ The entry point is `handler(event, context)`. The event requires `device_id` (or
 Scan the QR code below on your iPhone to install and test **Nafas** via Apple TestFlight:
 
 <p align="center">
-<img width="400" height="500" alt="Black and White Minimalist QR Code Instagram Post" src="https://github.com/user-attachments/assets/863911bf-3f61-440e-a22a-8fa6167ffef7" />
+<img width="1500" height="500" alt="2" src="https://github.com/user-attachments/assets/ca2e9117-9714-4e53-8057-e99ef5c21f0f" />
+
 </p>
 
 **Held-out test results (2,200 synthetic rows)**
