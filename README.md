@@ -32,9 +32,9 @@ Nafas collects health indicators through a wristband device, stores and processe
 
 <h3>Backend & Cloud</h3>
 <ul>
+   <li>AWS Cloud</li>
   <li>Firebase Realtime Database</li>
-  <li>Google Cloud (Model Deployment)</li>
-  <li>Tomorrow.io Weather API</li>
+  <li> iOS WeatherKit </li>
 </ul>
 
 <h3>Communication</h3>
