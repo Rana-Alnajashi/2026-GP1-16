@@ -1,3 +1,5 @@
+<img width="1500" height="500" alt="White Minimalist Simple Aesthetic Name Twitter Header" src="https://github.com/user-attachments/assets/06978b48-b774-4364-8d60-429533aaab7f" />
+
 # Nafas: Smart Asthma Monitoring System
 
 **IT 497: Graduation Project Report, Product Release-2**
@@ -92,6 +94,14 @@ The entry point is `handler(event, context)`. The event requires `device_id` (or
 | `Nafas.ipynb` | Merges and prepares the source data (binary labels) |
 | `Nafas_CTGAN_MultiClass.csv` | Final synthetic training set: 11,000 rows, 15 features, 3 balanced classes |
 | `train1.ipynb` | Tunes, evaluates, and saves the models (Google Colab) |
+
+## Try the iOS App (TestFlight)
+
+Scan the QR code below on your iPhone to install and test **Nafas** via Apple TestFlight:
+
+<p align="center">
+<img width="400" height="500" alt="Black and White Minimalist QR Code Instagram Post" src="https://github.com/user-attachments/assets/863911bf-3f61-440e-a22a-8fa6167ffef7" />
+</p>
 
 **Held-out test results (2,200 synthetic rows)**
 
